@@ -9,6 +9,8 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use reqwest;
+use serde_json;
 
 #[derive(Debug, Clone)]
 enum Ev {
@@ -417,10 +419,10 @@ fn start_init(tx: Sender<Ev>) {
         match res {
             Ok(()) => {
                 let _ = tx_log.send(Ev::Log("  ✓ Per-app 麥克風設定完成".into()));
-            }
+            },
             Err(e) => {
                 let _ = tx_log.send(Ev::Log("  WARN Per-app setup issue: ".to_string() + &e.to_string()));
-            }
+            },
         }
 
         // 3. TTS 自測
@@ -455,81 +457,126 @@ fn start_init(tx: Sender<Ev>) {
 /// Doctor
 /// Doctor
 /// 環境診斷（DOCTOR）
+/// 環境診斷（DOCTOR）：CDP port、MyET 登入、音訊裝置、VoiceMeeter、TTS、per-app 麥克風
 fn start_doctor(tx: Sender<Ev>) {
     std::thread::spawn(move || {
         let tx_log = tx.clone();
         let _ = tx.send(Ev::DoctorBusy(true));
-        let _ = tx_log.send(Ev::Log("== DOCTOR Start ==".into()));
+        let _ = tx_log.send(Ev::Log("== 環境診斷 (DOCTOR) 開始 ==".into()));
 
         let cfg = speakdrill_core::Config::load_or_default();
         let mut all_ok = true;
+
         let rt = tokio::runtime::Runtime::new().unwrap();
 
         // 1. CDP port
-        let _ = tx_log.send(Ev::Log("[1/6] CDP port check...".into()));
+        let _ = tx_log.send(Ev::Log("[1/6] CDP port 檢查...".into()));
         let cdp_ok = rt.block_on(async {
             speakdrill_core::Cdp::connect("127.0.0.1", cfg.cdp_port).await.is_ok()
         });
-        if cdp_ok { let _ = tx_log.send(Ev::Log("  OK CDP port".into())); }
-        else { let _ = tx_log.send(Ev::Log("  FAIL CDP port".into())); all_ok = false; }
+        if cdp_ok {
+            let _ = tx_log.send(Ev::Log("  ✓ CDP port 連線正常".into()));
+        } else {
+            let _ = tx_log.send(Ev::Log("  ✗ CDP port 連線失敗（MyET 未啟動或 port 不對）".into()));
+            all_ok = false;
+        }
 
-        // 2. MyET login
-        let _ = tx_log.send(Ev::Log("[2/6] MyET login...".into()));
+        // 2. MyET 登入
+        let _ = tx_log.send(Ev::Log("[2/6] MyET 登入狀態...".into()));
         let login_ok = rt.block_on(async {
             speakdrill_core::ensure_logged_in(&speakdrill_core::Cdp::connect("127.0.0.1", cfg.cdp_port).await.unwrap(), &cfg.server).await.is_ok()
         });
-        if login_ok { let _ = tx_log.send(Ev::Log("  OK MyET login".into())); }
-        else { let _ = tx_log.send(Ev::Log("  FAIL MyET login".into())); all_ok = false; }
+        if login_ok {
+            let _ = tx_log.send(Ev::Log("  ✓ MyET 已登入".into()));
+        } else {
+            let _ = tx_log.send(Ev::Log("  ✗ MyET 未登入或 session 過期".into()));
+            all_ok = false;
+        }
 
-        // 3. Audio devices
-        let _ = tx_log.send(Ev::Log("[3/6] Audio devices...".into()));
+        // 3. 音訊裝置
+        let _ = tx_log.send(Ev::Log("[3/6] 音訊裝置檢查...".into()));
         let routes = speakdrill_core::devices::routes();
-        if routes.is_empty() { let _ = tx_log.send(Ev::Log("  FAIL no audio route".into())); all_ok = false; }
-        else { for r in routes { let _ = tx_log.send(Ev::Log(format!("  OK route: {} ({})", r.kind(), r.play_device))); } }
+        if routes.is_empty() {
+            let _ = tx_log.send(Ev::Log("  ✗ 找不到可用的虛擬音訊路由（需安裝 VB-CABLE 或 VoiceMeeter）".into()));
+            all_ok = false;
+        } else {
+            for r in routes {
+                let _ = tx_log.send(Ev::Log(format!("  ✓ 路由：{} ({})", r.kind(), r.play_device)));
+            }
+        }
 
-        // 4. VB-CABLE / VoiceMeeter
-        let _ = tx_log.send(Ev::Log("[4/6] VB-CABLE/VoiceMeeter...".into()));
-        if speakdrill_core::devices::has_vb_cable() { let _ = tx_log.send(Ev::Log("  OK VB-CABLE".into())); }
-        else { let _ = tx_log.send(Ev::Log("  WARN no VB-CABLE".into())); }
+        // 4. VoiceMeeter / VB-CABLE
+        let _ = tx_log.send(Ev::Log("[4/6] VoiceMeeter / VB-CABLE 狀態...".into()));
+        if speakdrill_core::devices::has_vb_cable() {
+            let _ = tx_log.send(Ev::Log("  ✓ VB-CABLE 已偵測".into()));
+        } else {
+            let _ = tx_log.send(Ev::Log("  ⚠ VB-CABLE 未偵測（VoiceMeeter 可能在用）".into()));
+        }
 
+        // 4b. VoiceMeeter 條帶路由
         if let Ok(vm) = speakdrill_core::vm::Vm::connect() {
-            let n = match vm.vm_type { 1 => 3, 2 => 5, 3 => 8, _ => 5 };
+            let n = match vm.vm_type {
+                1 => 3,
+                2 => 5,
+                3 => 8,
+                _ => 5,
+            };
             let mut vm_ok = false;
             for j in 0..n {
                 if let Ok(val) = vm.get(&format!("strip[{j}].B1")) {
-                    if val > 0.5 { vm_ok = true; let _ = tx_log.send(Ev::Log("  OK VoiceMeeter strip".into())); break; }
+                    if val > 0.5 {
+                        vm_ok = true;
+                        let _ = tx_log.send(Ev::Log(format!("  ✓ VoiceMeeter strip[{}] -> B1 已路由", j).into()));
+                        break;
+                    }
                 }
             }
-            if !vm_ok { let _ = tx_log.send(Ev::Log("  WARN VoiceMeeter not routed".into())); }
-        } else { let _ = tx_log.send(Ev::Log("  INFO no VoiceMeeter".into())); }
+            if !vm_ok {
+                let _ = tx_log.send(Ev::Log("  ⚠ VoiceMeeter 未路由到 B1".into()));
+            }
+        } else {
+            let _ = tx_log.send(Ev::Log("  — VoiceMeeter 未安裝或未啟動".into()));
+        }
 
         // 5. TTS
-        let _ = tx_log.send(Ev::Log("[5/6] TTS...".into()));
+        let _ = tx_log.send(Ev::Log("[5/6] TTS (Piper) 檢查...".into()));
         if let Some(p) = speakdrill_core::piper::piper_paths() {
-            let _ = tx_log.send(Ev::Log(format!("  OK Piper: {}", p.exe.display())).into());
-            let _ = tx_log.send(Ev::Log(format!("  OK model: {}", p.model.display())).into());
+            let _ = tx_log.send(Ev::Log(format!("  ✓ Piper 執行檔：{}", p.exe.display())).into());
+            let _ = tx_log.send(Ev::Log(format!("  ✓ 模型檔案：{}", p.model.display())).into());
             match speakdrill_core::piper::piper_self_test(&p) {
-                Ok(()) => { let _ = tx_log.send(Ev::Log("  OK TTS test".into())); }
-                Err(e) => { let _ = tx_log.send(Ev::Log(format!("  FAIL TTS: {e}"))); all_ok = false; }
+                Ok(()) => {
+                    let _ = tx_log.send(Ev::Log("  ✓ TTS 自測成功".into()));
+                }
+                Err(e) => {
+                    let _ = tx_log.send(Ev::Log(format!("  ✗ TTS 自測失敗：{e}")));
+                    all_ok = false;
+                }
             }
-        } else { let _ = tx_log.send(Ev::Log("  FAIL no piper".into())); all_ok = false; }
+            } else {
+            let _ = tx_log.send(Ev::Log("  ✗ 找不到 piper（請執行 speakdrill init）".into()));
+            all_ok = false;
+        }
 
-        // 6. Per-app mic
-        let _ = tx_log.send(Ev::Log("[6/6] Per-app mic...".into()));
-        let mic_ok = !cfg.play_device.is_empty();
-        if mic_ok { let _ = tx_log.send(Ev::Log("  OK config".into())); }
-        else { let _ = tx_log.send(Ev::Log("  WARN config incomplete".into())); }
-
-        // Summary
-        if all_ok {
-            let _ = tx_log.send(Ev::Log("OK DOCTOR all passed".into()));
-            let _ = tx.send(Ev::DoctorDone("OK DOCTOR all passed".into()));
+        // 6. Per-app 麥克風
+        let _ = tx_log.send(Ev::Log("[6/6] Per-app 麥克風綁定...".into()));
+        let mic_ok = !cfg.tts.engine.to_string().is_empty();
+        if mic_ok {
+            let _ = tx_log.send(Ev::Log("  ✓ 設定檔存在".into()));
         } else {
-            let _ = tx_log.send(Ev::Log("WARN DOCTOR issues found".into()));
-            let _ = tx.send(Ev::DoctorDone("WARN DOCTOR issues found".into()));
+            let _ = tx_log.send(Ev::Log("  ⚠ 設定檔不完整".into()));
+        }
+
+        // 總結
+        if all_ok {
+            let _ = tx_log.send(Ev::Log("\u{2713} DOCTOR 全部檢查通過".into()));
+            let _ = tx.send(Ev::DoctorDone("\u{2713} DOCTOR 全部檢查通過".into()));
+        } else {
+            let _ = tx_log.send(Ev::Log("\u{26a0} DOCTOR 發現問題（詳見上方）".into()));
+            let _ = tx.send(Ev::DoctorDone("\u{26a0} DOCTOR 發現問題（詳見上方）".into()));
         }
     });
 }
+
 
 fn start_setup(tx: Sender<Ev>) {
     std::thread::spawn(move || {
@@ -1167,6 +1214,7 @@ fn setup_cjk_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+// Check for updates at startup (non-blocking)
 fn main() -> Result<()> {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

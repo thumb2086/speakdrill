@@ -99,15 +99,35 @@ extern "system" {
     fn SetConsoleOutputCP(cp: u32) -> i32;
 }
 
+/// 啟動時檢查更新（背景非阻塞，不影響主流程）
+async fn check_update_at_startup() {
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let out = std::process::Command::new(npm).args(["view", "speakdrill", "version"]).output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let latest = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if !latest.is_empty() && version_gt(&latest, env!("CARGO_PKG_VERSION")) {
+                eprintln!("🔔 發現新版本：v{} (目前 v{})", latest, env!("CARGO_PKG_VERSION"));
+                eprintln!("更新指令：npm i -g speakdrill@latest");
+            }
+        }
+        _ => {} // 靜默失效，不影響主流程
+    }
+}
+
 fn main() -> Result<()> {
     #[cfg(windows)]
     unsafe {
         SetConsoleOutputCP(65001);
     }
-    let cli = Cli::parse();
+    
+let cli = Cli::parse();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+
+    // 啟動時檢查更新（背景非阻塞，不影響主流程）
+    rt.spawn(check_update_at_startup());
 
     let cmd = cli.cmd.unwrap_or(Cmd::Tui);
     match cmd {

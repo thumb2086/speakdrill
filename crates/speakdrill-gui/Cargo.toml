@@ -7,6 +7,7 @@ license.workspace = true
 [[bin]]
 name = "speakdrill-gui"
 path = "src/main.rs"
+subsystem = "windows"
 
 [dependencies]
 speakdrill-core = { path = "../speakdrill-core" }

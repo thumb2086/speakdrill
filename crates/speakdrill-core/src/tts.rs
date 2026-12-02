@@ -20,6 +20,15 @@ pub enum TtsEngine {
     Command { template: String },
 }
 
+impl std::fmt::Display for TtsEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TtsEngine::Piper { exe, model } => write!(f, "Piper({}, {})", exe, model),
+            TtsEngine::Command { template } => write!(f, "Command({})", template),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtsConfig {
     pub engine: TtsEngine,

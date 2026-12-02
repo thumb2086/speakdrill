@@ -138,9 +138,14 @@ pub fn describe() -> Vec<String> {
 const VBCABLE_ZIP: &str = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip";
 
 /// 下載並（以管理員權限）安裝 VB-CABLE。
-///
-/// 會跳出一次 UAC。安裝後裝置通常立即出現，不需重開機。
+/// 如果已經安裝，直接返回成功，不重複安裝。
 pub fn install_vb_cable(log: &mut dyn FnMut(&str)) -> Result<()> {
+    // 先檢查是否已安裝
+    if has_vb_cable() {
+        log("VB-CABLE 已安裝，跳過安裝");
+        return Ok(());
+    }
+
     let dir = crate::config::cache_dir().join("vbcable");
     std::fs::create_dir_all(&dir)?;
     let zip = dir.join("VBCABLE_Driver_Pack.zip");
