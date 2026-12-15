@@ -82,7 +82,7 @@ pub fn reports_dir() -> PathBuf {
 
 impl Config {
     pub fn load_or_default() -> Self {
-        match std::fs::read_to_string(config_path()) {
+        let mut cfg = match std::fs::read_to_string(config_path()) {
             Ok(s) => match serde_json::from_str(&s) {
                 Ok(cfg) => cfg,
                 Err(e) => {
@@ -96,7 +96,17 @@ impl Config {
                 }
             },
             Err(_) => Config::default(),
+        };
+        // TTS 還是佔位值、但磁碟上已有 piper → 直接接上，不必等使用者重跑 init
+        if cfg.tts.engine.is_unconfigured() {
+            if let Some(p) = crate::piper::piper_paths() {
+                cfg.tts.engine = TtsEngine::Piper {
+                    exe: p.exe.display().to_string(),
+                    model: p.model.display().to_string(),
+                };
+            }
         }
+        cfg
     }
 
     pub fn save(&self) -> Result<()> {

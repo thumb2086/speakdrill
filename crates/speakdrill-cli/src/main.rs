@@ -274,10 +274,17 @@ async fn cmd_init(
                     println!("  ✓ VB-CABLE 安裝完成");
                     println!("  ⚠ 安裝後必須重開機才能生效（Windows 核心驅動限制）");
                     println!("  重開機後請再跑一次 `speakdrill init`");
+                    // 先把這輪已完成的設定（例如 Piper）存下來，否則重開機後 TTS 仍是佔位值
+                    if let Err(e) = cfg.save() {
+                        println!("  ⚠ 儲存設定失敗：{e}");
+                    }
                     return Ok(());
                 }
             } else {
                 println!("  已取消。請從 https://vb-audio.com/Cable/ 下載並安裝 VB-CABLE，裝完重開機後再跑 init");
+                if let Err(e) = cfg.save() {
+                    println!("  ⚠ 儲存設定失敗：{e}");
+                }
                 return Ok(());
             }
         }
@@ -678,7 +685,14 @@ async fn cmd_doctor() -> Result<()> {
                 println!("✗ piper 或 model 不存在"); bad += 1;
             }
         }
-        speakdrill_core::TtsEngine::Command { template } => println!("command: {template}"),
+        speakdrill_core::TtsEngine::Command { template } => {
+            if cfg.tts.engine.is_unconfigured() {
+                println!("✗ TTS 尚未設定（請執行 speakdrill init）");
+                bad += 1;
+            } else {
+                println!("command: {template}");
+            }
+        }
     }
 
     println!("\n快取：{}", cache_dir().display());

@@ -20,6 +20,13 @@ pub enum TtsEngine {
     Command { template: String },
 }
 
+impl TtsEngine {
+    /// 是否仍是「尚未設定」的佔位值（預設 Command 註解）。
+    pub fn is_unconfigured(&self) -> bool {
+        matches!(self, TtsEngine::Command { template } if template.trim_start().starts_with('#'))
+    }
+}
+
 impl std::fmt::Display for TtsEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -93,6 +100,11 @@ impl TtsConfig {
                 }
             }
             TtsEngine::Command { template } => {
+                if self.engine.is_unconfigured() {
+                    return Err(anyhow!(
+                        "TTS 尚未設定：請先執行 speakdrill init（會自動安裝 Piper 並寫入設定）"
+                    ));
+                }
                 let textfile = out.with_extension("txt");
                 std::fs::write(&textfile, text)?;
                 let cmd = template

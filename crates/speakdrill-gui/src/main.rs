@@ -400,6 +400,22 @@ fn start_init(tx: Sender<Ev>) {
         }) {
             Ok(p) => {
                 let _ = tx_log.send(Ev::Log(format!("  ✓ Piper: {}", p.exe.display())));
+                // 一定要寫回設定，否則跑課時 TTS 仍是佔位值（每句合成失敗）
+                let mut cfg = speakdrill_core::Config::load_or_default();
+                cfg.tts.engine = speakdrill_core::TtsEngine::Piper {
+                    exe: p.exe.display().to_string(),
+                    model: p.model.display().to_string(),
+                };
+                match cfg.save() {
+                    Ok(()) => {
+                        let _ = tx_log.send(Ev::Log("  ✓ TTS 設定已寫入 config.json".into()));
+                    }
+                    Err(e) => {
+                        let _ = tx_log.send(Ev::Log(format!("  ✗ 寫入設定失敗：{e}")));
+                        let _ = tx.send(Ev::InitDone(format!("✗ INIT 失敗：寫入設定 - {e}")));
+                        return;
+                    }
+                }
             }
             Err(e) => {
                 let _ = tx_log.send(Ev::Log(format!("  ✗ Piper 檢查失敗：{e}")));
@@ -658,6 +674,13 @@ fn start_run(tx: Sender<Ev>, stop: Arc<AtomicBool>, lessons: Vec<LessonRef>, pas
             stop.store(false, Ordering::Relaxed);
             let mut cfg = speakdrill_core::Config::load_or_default();
             cfg.pass_score = pass;
+            // TTS 沒設定（沒跑過 init、piper 也不在）→ 每句都會失敗，直接講清楚原因
+            if cfg.tts.engine.is_unconfigured() {
+                let _ = tx.send(Ev::Fatal(
+                    "TTS 尚未設定：請先執行 speakdrill init（會自動安裝 Piper 並寫入設定）".into(),
+                ));
+                return;
+            }
             let cdp = match Cdp::connect("127.0.0.1", cfg.cdp_port).await {
                 Ok(c) => c,
                 Err(e) => {

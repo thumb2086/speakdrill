@@ -492,6 +492,16 @@ fn start_batch(
 ) {
     // 清除先前中止請求，讓停止按鈕可重複使用
     stop.store(false, Ordering::Relaxed);
+    // TTS 沒設定（沒跑過 init、piper 也不在）→ 每句都會失敗，直接講清楚原因
+    {
+        let cfg = speakdrill_core::Config::load_or_default();
+        if cfg.tts.engine.is_unconfigured() {
+            let _ = tx.send(Ev::Fatal(
+                "TTS 尚未設定：請先執行 speakdrill init（會自動安裝 Piper 並寫入設定）".into(),
+            ));
+            return;
+        }
+    }
     // 保留累計計數（追加接續視為同一個 session）
     app.running = true;
     app.status = format!("執行中（{} 課）", lessons.len());
